@@ -26,8 +26,20 @@ So as your hunting pushes a population faster or warier, you can *see* it in the
 | **flag** | mote | teardrop cell, 1–2 whipping flagella, red eyespot, chloroplasts |
 | **diatom** | diatom | centric (radial pore rings, annulus, optional spines) or pennate (boat-shaped valve, raphe slit, striae); slow spin |
 | **ray** | levia | the manta, with span, sweep, head fins, tail length and back spots varying per individual |
+| **beads** | bloom | a branching aggregate (blob / bent bar / Y) of 80–140 softly shaded beads in mixed tones (green, olive, pearl, a rare deep violet) with iridescent soap-film bubbles |
+| **puff** | polyp | 1–3 fused lobes, each bristling with 45–90 knobbed filaments spread over a sphere and projected top-down; pale stems, coloured tips (some individuals teal / violet), some coiled; swaying |
 
-Bloom, polyp and echo keep their classic art. Lures, photophores and rim lights
+Echo keeps its classic art.
+
+### The bead colonies and puffballs: after Florian Baumann
+Inspired by Florian Baumann's procedural organisms (dense fields of small, softly
+shaded repeated elements: tipped filaments, beads, bubbles). The density is the look,
+so it is **painted once into sprites** per individual (beads with radial-gradient
+shading and contact shadows; puffballs as three sway-phase frames that cross-fade),
+and each frame only rotates / blends them. Measured: drawing the puffball filaments live
+cost +53% frame time in a stress test (40 at 3–5× real size); sprite frames brought that
+to +20% there, and the **real opening scene** (the polyp/bloom-heavy start, true sizes)
+measures classic 110.9 ms vs procedural 112.8 ms per frame (+2%, within noise; CPU raster, DPR 2). Lures, photophores and rim lights
 burn brighter at night (`nightGlow()`), and a lurker's lure flares while it ambushes.
 
 ## Turing skins — markings grown by reaction–diffusion (from the papers)
