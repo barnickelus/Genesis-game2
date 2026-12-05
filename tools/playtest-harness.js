@@ -22,6 +22,8 @@ code += `
   micro:()=>({ mode:microMode, shape:colonyShape, cells:cells.length, press:+breakPressure.toFixed(2),
     cmass: cells.reduce((a,c)=>a+c.mass,0)|0,
     spread:(function(){let mx=0;for(const c of cells)mx=Math.max(mx,Math.hypot(c.x-P.x,c.y-P.y));return mx|0;})() }),
+  morph:()=>({ proc:PROC, err:morphErr, msg:morphErrMsg, grown:orgs.filter(o=>o.morph).length,
+    kinds:[...new Set(orgs.filter(o=>o.morph).map(o=>o.morph.kind))].sort().join(',') }),
   state:()=>({ mass:+P.mass.toFixed(0), stg:P.stg, stage:STAGES[P.stg].name,
     orgs:orgs.length, parts:parts.length,
     titanPhase:(typeof titanPhase!=='undefined'?titanPhase:-1),
@@ -105,6 +107,8 @@ const sandbox = {
   Image: function () { return S(); },
 };
 sandbox.globalThis = sandbox;
+// GENESIS_PROC=1 runs the MORPHOGENESIS version (procedurally grown creatures).
+if (process.env.GENESIS_PROC) sandbox.GENESIS_PROC = true;
 
 vm.createContext(sandbox);
 try {
@@ -183,4 +187,11 @@ if (errors.length === 0) {
 } else {
   console.log(errors.length, 'runtime error(s):');
   for (const e of errors) console.log(`  frame ${e.frame}: ${e.msg}   ${e.stack || ''}`);
+}
+if (process.env.GENESIS_PROC) {
+  const m = h.morph();
+  console.log(m.err === 0
+    ? `MORPHOGENESIS: ${m.grown} grown creatures on the board (body plans: ${m.kinds}), 0 draw errors.`
+    : `MORPHOGENESIS: ${m.err} draw error(s) — first: ${m.msg}`);
+  if (!m.proc || m.err) process.exitCode = 1;
 }
