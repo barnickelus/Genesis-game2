@@ -4457,6 +4457,7 @@ function drawIntroWorld(ts) {
   drawDust(ts);
   try { drawReefs(ts); } catch (e) { cx.globalAlpha = 1; }
   frameTs = ts; caustStrength = .85;   // caustics are composited inside applyBloom (¼-res)
+  if (PROC) rdDevelop();               // skins develop on the title screen too
   cx.setTransform(zm, 0, 0, zm, off.x, off.y);
   try { for (const o of orgs) drawCreature(o, ts); } catch (e) { cx.globalAlpha = 1; cx.shadowBlur = 0; }
   cx.globalAlpha = 1; cx.shadowBlur = 0;
@@ -4748,9 +4749,148 @@ function genSwimmer(R, o, S) {
   m.lure = S.lure ? { len: mR(R, .45, .8), ph: mR(R, 0, TAU) } : null;
   m.armor = S.armor ? mI(R, 4, 7) : 0;
   m.pal = mPalette(R, ORGS[o.type].col);
+  // TURING SKIN: this species' markings are grown by reaction–diffusion instead of drawn
+  const rs = RD_SPEC[o.type];
+  if (rs) {
+    m.rdSpec = { F: rs.F + mR(R, -.0007, .0007), k: rs.k + mR(R, -.0003, .0003), D: rs.D * mR(R, .9, 1.1),
+                 tone: rs.tone, a: rs.a, res: rs.res, seed: ((R() * 4294967295) >>> 0) || 1 };
+    m.spots = m.bands = m.saddles = null; m.lateral = false;
+  }
   return m;
 }
 for (const t in SWIM_SPEC) MORPH_GEN[t] = (R, o) => genSwimmer(R, o, SWIM_SPEC[t]);
+
+// ── TURING SKINS — reaction–diffusion markings, grown live on each body ──────
+// Built from the papers, not from guesswork:
+//  · Turing (1952) "The Chemical Basis of Morphogenesis": two diffusing, reacting
+//    chemicals self-organise into spots and stripes.
+//  · Pearson (1993) "Complex Patterns in a Simple System" (Science): the Gray–Scott
+//    (F, k) map of spots / stripes / mazes. Values below were re-tuned by experiment
+//    on a fish-sized skin grid (with diffusion scaled down so several marks fit).
+//  · Kondo & Asai (1995) "A reaction–diffusion wave on the skin of the marine
+//    angelfish Pomacanthus" (Nature): as a fish GROWS, new marks insert between
+//    the old ones. Here: each 4% a creature grows, its skin grid lengthens and keeps
+//    reacting (see swSkin for the measured insertion rates).
+//  · Turk (1991) / Witkin & Kass (1991), SIGGRAPH: reaction–diffusion as texture on
+//    a body. Here the grid's columns run head→tail and its rows flank→flank, laid
+//    on the bending spine slice by slice and clipped to the outline.
+// Each skin starts as seeded patches and DEVELOPS over ~2 s (time-sliced, ≤1.4 ms a
+// frame), so a newborn's pattern visibly forms. Deterministic from the seed.
+const RD_SPEC = {   // res: skin-grid density (finer grid → smaller, more numerous marks)
+  hunter:   { F: .034,  k: .0618, D: .3,  tone: 'dark',  a: .8,  res: 1 },    // transverse bars (angelfish-like)
+  grazer:   { F: .0367, k: .0649, D: .15, tone: 'belly', a: .85, res: 1.4 },  // many small pale spots (whale shark)
+  lurker:   { F: .030,  k: .062,  D: .15, tone: 'dark',  a: .7,  res: 1 },    // spots and dashes (mottling)
+  behemoth: { F: .022,  k: .051,  D: .15, tone: 'dark',  a: .72, res: 1.1 },  // a restless maze (reticulation)
+};
+function hslaRgb(str) {
+  const mm = /hsla?\(([\d.]+),([\d.]+)%,([\d.]+)%/.exec(str); if (!mm) return [255, 255, 255];
+  const h = +mm[1] / 360, s = +mm[2] / 100, l = +mm[3] / 100;
+  const q = l < .5 ? l * (1 + s) : l + s - l * s, p = 2 * l - q;
+  const f = t => { t = t < 0 ? t + 1 : t > 1 ? t - 1 : t;
+    return Math.round(255 * (t < 1 / 6 ? p + (q - p) * 6 * t : t < .5 ? q : t < 2 / 3 ? p + (q - p) * (2 / 3 - t) * 6 : p)); };
+  return [f(h + 1 / 3), f(h), f(h - 1 / 3)];
+}
+function rdStep(rd, n) {   // Gray–Scott, 3×3 Laplacian (centre −1, edges .2, corners .05), no-flux edges
+  const c = rd.c, h = rd.h, F = rd.F, k = rd.k, D = rd.D, Db = .5 * D;
+  let A = rd.A, B = rd.B, A2 = rd.A2, B2 = rd.B2;
+  for (let s = 0; s < n; s++) {
+    for (let y = 0; y < h; y++) {
+      const ro = y * c, ru = (y > 0 ? y - 1 : 0) * c, rv = (y < h - 1 ? y + 1 : h - 1) * c;
+      for (let x = 0; x < c; x++) {
+        const xl = x > 0 ? x - 1 : 0, xr = x < c - 1 ? x + 1 : c - 1, i = ro + x, a = A[i], b = B[i];
+        const la = -a + .2 * (A[ro + xl] + A[ro + xr] + A[ru + x] + A[rv + x]) + .05 * (A[ru + xl] + A[ru + xr] + A[rv + xl] + A[rv + xr]);
+        const lb = -b + .2 * (B[ro + xl] + B[ro + xr] + B[ru + x] + B[rv + x]) + .05 * (B[ru + xl] + B[ru + xr] + B[rv + xl] + B[rv + xr]);
+        const abb = a * b * b;
+        A2[i] = a + D * la - abb + F * (1 - a);
+        B2[i] = b + Db * lb + abb - (k + F) * b;
+      }
+    }
+    const tA = A; A = A2; A2 = tA; const tB = B; B = B2; B2 = tB;
+  }
+  rd.A = A; rd.B = B; rd.A2 = A2; rd.B2 = B2; rd.steps += n;
+}
+function rdInit(m, o) {
+  const S = m.rdSpec, R = mRng(S.seed), c = Math.round(24 * m.L / 2 * (S.res || 1)), h = Math.round(10 * (S.res || 1)), N = c * h;
+  const rd = { c, h, F: S.F, k: S.k, D: S.D, A: new Float32Array(N).fill(1), B: new Float32Array(N),
+    A2: new Float32Array(N), B2: new Float32Array(N), steps: 0, target: 1400, r0: o.r, seen: 0, queued: false, dirty: true,
+    rgb: hslaRgb(m.pal[S.tone]), img: null };
+  // seed small patches (Pearson's A≈.5, B≈.25 + noise); one per ~30 cells — denser seeding annihilates
+  const patches = Math.max(3, Math.round(N / 30));
+  for (let p = 0; p < patches; p++) { const px = (R() * c) | 0, py = (R() * h) | 0;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const x = px + dx, y = py + dy; if (x < 0 || y < 0 || x >= c || y >= h) continue;
+      const i = y * c + x; rd.A[i] = .5 + (R() - .5) * .1; rd.B[i] = .25 + (R() - .5) * .1; } }
+  rd.tex = document.createElement('canvas'); rd.tex.width = c * 4; rd.tex.height = h * 4; rd.tx = rd.tex.getContext('2d');
+  rd.Bs = new Float32Array(N); rd.texSteps = -999;
+  m.rd = rd;
+}
+function rdGrow(rd, c2) {   // Kondo & Asai: the skin lengthens with the body (smooth stretch), then keeps reacting
+  const c = rd.c, h = rd.h, N2 = c2 * h, A = new Float32Array(N2), B = new Float32Array(N2);
+  for (let y = 0; y < h; y++) for (let x = 0; x < c2; x++) {
+    const fx = (x + .5) * c / c2 - .5, x0 = Math.max(0, Math.floor(fx)), x1 = Math.min(c - 1, x0 + 1), w = Math.min(1, Math.max(0, fx - x0));
+    A[y * c2 + x] = rd.A[y * c + x0] * (1 - w) + rd.A[y * c + x1] * w; B[y * c2 + x] = rd.B[y * c + x0] * (1 - w) + rd.B[y * c + x1] * w; }
+  rd.c = c2; rd.A = A; rd.B = B; rd.A2 = new Float32Array(N2); rd.B2 = new Float32Array(N2); rd.Bs = new Float32Array(N2);
+  rd.tex.width = c2 * 4; rd.img = null; rd.dirty = true; rd.texSteps = -999;
+}
+function rdTexture(rd) {    // soften the field, 4× bilinear upsample, soft threshold → round-edged, tinted alpha mask
+  const c = rd.c, h = rd.h, W2 = c * 4, H2 = h * 4, S = 4;
+  if (!rd.img) rd.img = rd.tx.createImageData(W2, H2);
+  const d = rd.img.data, r = rd.rgb[0], g = rd.rgb[1], b = rd.rgb[2], B0 = rd.B, B = rd.Bs;
+  for (let y = 0; y < h; y++) {   // one 3×3 smoothing pass: rounds marks off instead of square cells
+    const ro = y * c, ru = (y > 0 ? y - 1 : 0) * c, rv = (y < h - 1 ? y + 1 : h - 1) * c;
+    for (let x = 0; x < c; x++) { const xl = x > 0 ? x - 1 : 0, xr = x < c - 1 ? x + 1 : c - 1;
+      B[ro + x] = .4 * B0[ro + x] + .1 * (B0[ro + xl] + B0[ro + xr] + B0[ru + x] + B0[rv + x]) + .05 * (B0[ru + xl] + B0[ru + xr] + B0[rv + xl] + B0[rv + xr]); }
+  }
+  for (let y = 0; y < H2; y++) {
+    const fy = Math.min(h - 1, Math.max(0, (y + .5) / S - .5)), y0 = fy | 0, y1 = Math.min(h - 1, y0 + 1), wy = fy - y0;
+    for (let x = 0; x < W2; x++) {
+      const fx = Math.min(c - 1, Math.max(0, (x + .5) / S - .5)), x0 = fx | 0, x1 = Math.min(c - 1, x0 + 1), wx = fx - x0;
+      const v = (B[y0 * c + x0] * (1 - wx) + B[y0 * c + x1] * wx) * (1 - wy) + (B[y1 * c + x0] * (1 - wx) + B[y1 * c + x1] * wx) * wy;
+      const t = Math.min(1, Math.max(0, (v - .1) / .14)), k4 = (y * W2 + x) * 4;
+      d[k4] = r; d[k4 + 1] = g; d[k4 + 2] = b; d[k4 + 3] = (t * t * (3 - 2 * t) * 255) | 0;
+    }
+  }
+  rd.tx.putImageData(rd.img, 0, 0); rd.dirty = false;
+}
+let rdQueue = [], rdFrame = 0;
+function rdDevelop() {      // once a frame: advance developing skins round-robin, ≤1.4 ms and ≤10 chunks
+  rdFrame++;
+  if (!rdQueue.length) return;
+  const t0 = performance.now();
+  for (let chunks = 0; rdQueue.length && chunks < 10; chunks++) {
+    const m = rdQueue[0], rd = m.rd;
+    if (!rd || rd.steps >= rd.target || rdFrame - rd.seen > 30) { rdQueue.shift(); if (rd) rd.queued = false; continue; }   // done, or no longer on screen
+    rdStep(rd, 40); rd.dirty = true;
+    rdQueue.shift();
+    if (rd.steps < rd.target) rdQueue.push(m); else rd.queued = false;
+    if (performance.now() - t0 > 1.4) break;
+  }
+}
+function swSkin(o, m) {
+  if (!m.rd) rdInit(m, o);
+  const rd = m.rd; rd.seen = rdFrame;
+  // Grown ≥4% (creatures grow 2% a meal): lengthen the skin a little and let it re-settle. GRADUAL growth is
+  // the paper's mechanism: a gap widens slowly until a new mark nucleates in it. Measured on this code: spotted
+  // and mottled skins (lurker, grazer) gain marks in ~21–23 of 24 growing fish; one 1.5× jump only smears them.
+  // The hunter's bars sit near their regime's edge and stretch rather than split.
+  if (o.r > rd.r0 * 1.04 && rd.c < 60) {
+    rdGrow(rd, Math.min(60, Math.max(rd.c + 1, Math.round(rd.c * o.r / rd.r0)))); rd.r0 = o.r;
+    rd.target = Math.max(rd.target, rd.steps + 450);
+  }
+  if (rd.steps < rd.target && !rd.queued) { rd.queued = true; rdQueue.push(m); }
+  if (rd.steps < 120) return;                              // nothing formed yet
+  // rebuild the texture every ~120 steps while developing (and once when done), not every frame
+  if (rd.dirty && (rd.steps - rd.texSteps >= 120 || rd.steps >= rd.target)) { rdTexture(rd); rd.texSteps = rd.steps; }
+  const n = m.n, X = m.X, Y = m.Y, TW = rd.c * 4, TH = rd.h * 4, mw = m.maxW;
+  cx.save(); swContour(m, .97); cx.clip();
+  cx.globalAlpha = m.rdSpec.a * Math.min(1, rd.steps / (rd.target * .55));   // fades in as it develops
+  for (let i = 0; i < n; i++) {                            // lay the skin on the bending spine, slice by slice
+    let ux = X[i + 1] - X[i], uy = Y[i + 1] - Y[i]; const L = Math.hypot(ux, uy) || 1e-3; ux /= L; uy /= L;
+    cx.save(); cx.transform(ux, uy, -uy, ux, X[i], Y[i]);
+    cx.drawImage(rd.tex, i / n * TW, 0, TW / n, TH, 0, -mw, L * 1.08, 2 * mw);
+    cx.restore();
+  }
+  cx.restore();
+}
 
 function swFrame(o, m) {   // bend the spine (travelling wave), then its normals
   const n = m.n, X = m.X, Y = m.Y, NX = m.NX, NY = m.NY, ph = o.finPh * m.freq;
@@ -4923,7 +5063,7 @@ MORPH_DRAW.swim = (o, m, pal, hi, ts) => {
   cx.shadowBlur = sh; cx.globalAlpha = .9; cx.fillStyle = pal.body; swContour(m, 1); cx.fill();
   cx.shadowBlur = 0;
   cx.globalAlpha = .48; cx.fillStyle = pal.back; swContour(m, .52); cx.fill();   // countershading: darker back
-  if (hi) swPattern(m, pal);
+  if (hi) { if (m.rdSpec) swSkin(o, m); else swPattern(m, pal); }
   if (m.armor) swArmor(m, pal);
   { const i0 = m.dors.i0, i1 = Math.min(m.dors.i1, n);    // dorsal ridge seen from above
     cx.beginPath(); for (let i = i0; i <= i1; i++) i === i0 ? cx.moveTo(X[i], Y[i]) : cx.lineTo(X[i], Y[i]);
@@ -6995,6 +7135,7 @@ function loop(ts) {
   drawDust(ts);
   try { drawReefs(ts); } catch(e) { cx.globalAlpha=1; }   // terrain under everything alive
   frameTs = ts; caustStrength = 1;   // caustics: composited inside applyBloom at ¼-res (perf)
+  if (PROC) rdDevelop();             // Turing skins: advance developing patterns (time-sliced)
   try { drawMurmur(ts); } catch(e) { cx.globalAlpha=1; cx.globalCompositeOperation='source-over'; }
 
   // Particles

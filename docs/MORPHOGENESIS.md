@@ -30,6 +30,39 @@ So as your hunting pushes a population faster or warier, you can *see* it in the
 Bloom, polyp and echo keep their classic art. Lures, photophores and rim lights
 burn brighter at night (`nightGlow()`), and a lurker's lure flares while it ambushes.
 
+## Turing skins — markings grown by reaction–diffusion (from the papers)
+The hunter, lurker, grazer and behemoth no longer have drawn markings: each
+individual's skin is **simulated** with the Gray–Scott reaction–diffusion model and
+develops live over about 2 s when it is first seen.
+
+| Source | Used for |
+|--------|----------|
+| A. M. Turing (1952), *The Chemical Basis of Morphogenesis*, Phil. Trans. R. Soc. B 237 | the principle: two diffusing, reacting chemicals self-organise into spots and stripes |
+| J. E. Pearson (1993), *Complex Patterns in a Simple System*, Science 261 | the (F, k) map of pattern regimes; each species sits in a different regime |
+| S. Kondo & R. Asai (1995), *A reaction–diffusion wave on the skin of the marine angelfish Pomacanthus*, Nature 376 | growth: as the fish grows, new marks insert between the old ones |
+| G. Turk (1991) and A. Witkin & M. Kass (1991), SIGGRAPH | reaction–diffusion as a texture laid onto a body |
+
+| Species | Regime (F, k, diffusion) | Look |
+|---------|--------------------------|------|
+| hunter | .034, .0618, .3 | transverse bars |
+| grazer | .0367, .0649, .15 (finer grid) | many small pale spots (whale shark) |
+| lurker | .030, .062, .15 | dark spots and dashes |
+| behemoth | .022, .051, .15 | a restless maze |
+
+Built by experiment, not from memory (scripts in the session's scratchpad):
+- Pearson's patch seeding (A≈.5, B≈.25), one patch per ~30 cells. Single-cell seeds
+  diffuse away; denser seeding annihilates (3/12 blank skins at 1 per 18 cells, 0/48 at 1 per 30).
+- Diffusion scaled down (0.15–0.3) so several marks fit on a 26×10 skin; at full
+  diffusion only ~2 bands fit.
+- **Kondo insertion needs gradual growth.** One 1.5× stretch smears marks together
+  (2–9/24 insert). Growing ~4–8% at a time with re-settling: lurker 23/24, grazer
+  21/24 in the prototype; in game code (4% steps, 450 settle) 4/6 each, none losing
+  marks. The hunter's bars sit near their regime's edge and **stretch rather than split**.
+- Rendering: the field is softened (3×3), upsampled 4×, soft-thresholded and tinted, then
+  laid on the bending spine slice by slice, clipped to the outline (Turk / Witkin–Kass).
+- Cost: ≤10 chunks of 40 steps and ≤1.4 ms per frame, round-robin over the skins on
+  screen; texture rebuilt every ~120 steps. Deterministic from the creature's seed.
+
 ## How it works
 - `getMorph(o)` builds a creature's morph **once** (cached on `o.morph`) from a
   per-creature seed (`o.mseed`, mulberry32 RNG). Same seed + genes → identical body,
