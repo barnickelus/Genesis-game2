@@ -9,6 +9,7 @@ reports stage transitions, key state, and any runtime errors.
 
 ```sh
 node tools/playtest-harness.js
+GENESIS_PROC=1 node tools/playtest-harness.js   # the Morphogenesis version: also fails on any creature draw error
 ```
 
 Why it matters: it's the guardrail for the "multiplayer-ready" principle that **sim
