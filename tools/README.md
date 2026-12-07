@@ -12,6 +12,9 @@ node tools/playtest-harness.js
 GENESIS_PROC=1 node tools/playtest-harness.js   # the Morphogenesis version: also fails on any creature draw error
 ```
 
+Both modes also print a `SEAFLOOR:` line and fail if the backdrop threw while drawing
+(the game skips a broken floor silently in play; `floorErr` counts it).
+
 Why it matters: it's the guardrail for the "multiplayer-ready" principle that **sim
 must not depend on render** (see `docs/ADAPTATION_TREE.md`). If a change breaks the
 harness, it has probably coupled game rules to the canvas/DOM — fix that, don't stub

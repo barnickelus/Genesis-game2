@@ -1602,6 +1602,7 @@ function beginGame() {
 
   // Open the spine: the story begins in order — emergence flash, then the phase
   // card, then the first mission. The beat queue spaces them automatically.
+  floorInit();      // the region you start in is home: no title card for it
   annHold = 2400;   // let the white emergence flash land first
   announce('LEVEL I · THE CELL', '#52FFCA', 'A single cell in a microbial sea. Survive.', 3600);
   announceObjective();
@@ -4531,7 +4532,399 @@ for (let i=0; i<22; i++) {
 // ═══════════════════════════════════════════
 // DRAW BACKGROUND
 // ═══════════════════════════════════════════
+// ═══════════════════════════════════════════
+// THE SEAFLOOR — a deep, living backdrop with places
+// ═══════════════════════════════════════════
+// The backdrop used to be the game's cosmic leftover (nebula + stars) under a
+// graph-paper grid: in an ocean, that read as empty void. Now a top-down camera
+// sees what it should — the floor, far below:
+//  · Parallax: the floor moves AND scales at FLOOR_D of the action layer, so it
+//    slides past slower than the creatures (depth).
+//  · Five regions laid out by smooth noise, each with its own floor life and a
+//    water tint; the first time you enter one it gets a title card.
+//  · Live touches: grass and kelp sway, vents glow and breathe heat haze, glows
+//    burn brighter at night; now and then a whale's shadow passes far below.
+//  · It follows the arc: as TITAN rises and the lens pulls far back, the floor
+//    fades away and the cosmos (nebula + stars) takes its place.
+// Every floor element is painted ONCE into a small sprite and placed per world
+// cell from a deterministic hash (no per-frame generation, no full-screen
+// pattern fills), so a frame is a few dozen small image draws.
+const FLOOR_D = .45, FLOOR_CELL = 700;
+// Tints stay close to the game's original deep navy (the bloom pass amplifies
+// anything brighter into a milky wash); regions differ by hue, not brightness.
+const BIOMES = [
+  { name: 'THE SAND FLATS',      sub: 'Rippled sand, shells and starfish under open water.',  col: '#d8c79a', tint: [11, 15, 22],
+    feats: [['ripples', 5], ['shells', 2], ['rock', 1], ['star', 2], ['seapen', 1]] },
+  { name: 'THE SEAGRASS MEADOW', sub: 'Grass leans in the current. Small life hides in it.',   col: '#7fd38a', tint: [5, 16, 17],
+    feats: [['grass', 7], ['kelp', 2], ['rock', 1]] },
+  { name: 'THE CORAL GARDEN',    sub: 'Brain coral, branching coral and sponges crowd the floor.', col: '#e08ab8', tint: [10, 10, 25],
+    feats: [['brain', 2], ['branch', 3], ['sponge', 2], ['fan', 2]] },
+  { name: 'THE VENT FIELDS',     sub: 'Warm water rises from cracks in the basalt.',           col: '#ff9a52', tint: [15, 8, 13],
+    feats: [['basalt', 1], ['vent', 1], ['worms', 2], ['rock', 1]] },
+  { name: 'THE ABYSSAL PLAIN',   sub: 'Silt, slow tracks, and things that glow.',              col: '#7ab8ff', tint: [2, 5, 12],
+    feats: [['trace', 2], ['glass', 1], ['cuke', 2], ['brittle', 2], ['glowdots', 3]] },
+];
+const CURRENT_ANG = -.55;   // the floor current: seagrass and kelp lean with it
+for (const B of BIOMES) B.wsum = B.feats.reduce((s, f) => s + f[1], 0);
+function fHash(i, j, s) {
+  let h = (Math.imul(i, 374761393) + Math.imul(j, 668265263) + Math.imul(s, 1274126177)) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1103515245); h ^= h >>> 16; return (h >>> 0) / 4294967296;
+}
+function fNoise(x, y, s) {   // smooth value noise
+  const xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi, u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+  const a = fHash(xi, yi, s), b = fHash(xi + 1, yi, s), c = fHash(xi, yi + 1, s), d = fHash(xi + 1, yi + 1, s);
+  return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+}
+function biomeAt(x, y) {
+  const a = fNoise(x / 3200, y / 3200, 11);
+  let b = fNoise(x / 4100 + 40, y / 4100 - 17, 29);
+  const home = Math.max(0, 1 - Math.hypot(x, y) / 3600);   // the start is calm water: no vents or abyss right at home
+  b = b + (.5 - b) * home;
+  if (b > .66) return 4;                 // abyssal plain
+  if (b < .32) return 3;                 // vent fields
+  return a < .4 ? 0 : a < .62 ? 1 : 2;   // flats · meadow · garden
+}
+// ── floor sprites: each painter draws into a canvas centred at (0,0) in pixels; u = size in world units
+function fSpr(px, u, paint, seed) {
+  const c = document.createElement('canvas'); c.width = c.height = px;
+  const g = c.getContext('2d'); g.setTransform(1, 0, 0, 1, px / 2, px / 2); paint(g, mRng(seed), px / 2);
+  // depth: water absorbs red first, so far things go blue-green and lose contrast
+  g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1; g.globalCompositeOperation = 'source-atop';
+  g.fillStyle = 'rgba(16,44,62,.38)'; g.fillRect(0, 0, px, px); g.globalCompositeOperation = 'source-over';
+  return { c, px, u };
+}
+function softMask(g, h) {   // fade a sprite's edges into the water
+  g.globalCompositeOperation = 'destination-in';
+  const gr = g.createRadialGradient(0, 0, h * .35, 0, 0, h); gr.addColorStop(0, '#000'); gr.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = gr; g.fillRect(-h, -h, 2 * h, 2 * h); g.globalCompositeOperation = 'source-over';
+}
+function blobPath(g, R, r, n, j) {
+  const pts = []; for (let k = 0; k < n; k++) { const a = k / n * TAU, rr = r * (1 + (R() - .5) * j); pts.push(Math.cos(a) * rr, Math.sin(a) * rr); }
+  g.beginPath(); g.moveTo((pts[2 * n - 2] + pts[0]) / 2, (pts[2 * n - 1] + pts[1]) / 2);
+  for (let k = 0; k < n; k++) { const k2 = (k + 1) % n; g.quadraticCurveTo(pts[2 * k], pts[2 * k + 1], (pts[2 * k] + pts[2 * k2]) / 2, (pts[2 * k + 1] + pts[2 * k2 + 1]) / 2); }
+  g.closePath();
+}
+const FLOOR_PAINT = {
+  ripples: s => fSpr(220, 420, (g, R, h) => {   // sand ripples: broad lit crests with a shadowed lee side
+    g.lineCap = 'round'; const ph = R() * 6, wl = 17 + R() * 5;
+    for (let k = -7; k <= 7; k++) {
+      const off = k * wl + (R() - .5) * 3, x0 = -h + R() * h * .5, x1 = h - R() * h * .5;
+      for (let pass = 0; pass < 2; pass++) {
+        g.beginPath();
+        for (let x = x0; x <= x1; x += 6) { const y = off + Math.sin(x * .03 + k * .9 + ph) * 5 + Math.sin(x * .009 + k * 1.7) * 4 + pass * 3.4; x === x0 ? g.moveTo(x, y) : g.lineTo(x, y); }
+        g.strokeStyle = pass ? 'rgba(0,4,10,.55)' : 'rgba(150,140,110,.3)'; g.lineWidth = pass ? 4 : 7; g.stroke();
+      }
+    }
+    softMask(g, h);
+  }, s),
+  shells: s => fSpr(140, 170, (g, R, h) => {
+    for (let k = 4 + Math.floor(R() * 8); k > 0; k--) {
+      const x = (R() - .5) * h * 1.4, y = (R() - .5) * h * 1.4, r = 4 + R() * 7;
+      g.save(); g.translate(x, y); g.rotate(R() * TAU);
+      if (R() < .5) { g.fillStyle = '#b8a888'; g.beginPath(); g.moveTo(0, r * .4); g.arc(0, 0, r, PI * 1.15, PI * 1.85); g.closePath(); g.fill();
+        g.strokeStyle = 'rgba(70,55,40,.6)'; g.lineWidth = .8; for (let q = -2; q <= 2; q++) { g.beginPath(); g.moveTo(0, r * .35); g.lineTo(Math.sin(q * .3) * r, -Math.cos(q * .3) * r * .9); g.stroke(); } }
+      else { g.fillStyle = '#c8b898'; g.beginPath(); g.arc(0, 0, r * .8, 0, TAU); g.fill(); g.strokeStyle = 'rgba(80,60,45,.7)'; g.lineWidth = 1; g.beginPath();
+        for (let a = 0; a < 10; a += .3) { const rr = a / 10 * r * .75; a ? g.lineTo(Math.cos(a) * rr, Math.sin(a) * rr) : g.moveTo(0, 0); } g.stroke(); }
+      g.restore();
+    }
+  }, s),
+  rock: s => fSpr(120, 130, (g, R, h) => {
+    blobPath(g, R, h * .78, 11, .35);
+    const gr = g.createRadialGradient(-h * .25, -h * .3, h * .1, 0, 0, h * .85); gr.addColorStop(0, '#3a4452'); gr.addColorStop(1, '#0e131a');
+    g.fillStyle = gr; g.fill(); g.strokeStyle = 'rgba(0,0,0,.6)'; g.lineWidth = 1.5;
+    for (let k = 0; k < 2; k++) { g.beginPath(); let x = (R() - .5) * h * .8, y = (R() - .5) * h * .8; g.moveTo(x, y); for (let q = 0; q < 4; q++) { x += (R() - .5) * h * .4; y += (R() - .5) * h * .4; g.lineTo(x, y); } g.stroke(); }
+  }, s),
+  star: s => fSpr(100, 64, (g, R, h) => {
+    const rot = R() * TAU; g.beginPath();
+    for (let k = 0; k <= 120; k++) { const a = k / 120 * TAU, rr = h * (.28 + .62 * Math.pow(Math.abs(Math.cos(a * 2.5)), 2.2)); k ? g.lineTo(Math.cos(a + rot) * rr, Math.sin(a + rot) * rr) : g.moveTo(Math.cos(a + rot) * rr, Math.sin(a + rot) * rr); }
+    g.closePath(); g.fillStyle = mP(R, ['#9a4a3a', '#a86a34', '#7a3a5a']); g.fill();
+    g.fillStyle = 'rgba(255,220,180,.35)'; for (let k = 0; k < 26; k++) { const a = R() * TAU, d = R() * h * .7; g.beginPath(); g.arc(Math.cos(a) * d, Math.sin(a) * d, 1.4, 0, TAU); g.fill(); }
+  }, s),
+  seapen: s => fSpr(120, 100, (g, R, h) => {
+    g.rotate(R() * TAU); g.strokeStyle = '#c8a070'; g.lineWidth = 2.4; g.beginPath(); g.moveTo(0, h * .8); g.lineTo(0, -h * .75); g.stroke();
+    g.lineWidth = 1.4; g.strokeStyle = '#e0b880';
+    for (let y = -h * .7; y < h * .5; y += 6) { const l = h * .32 * (1 - Math.abs(y + h * .1) / h); g.beginPath(); g.moveTo(-l, y - 3); g.lineTo(0, y); g.lineTo(l, y - 3); g.stroke(); }
+  }, s),
+  grass: s => fSpr(200, 230, (g, R, h) => {   // a seagrass patch: ribbon blades rooted across the patch, all lying down-current (+x)
+    g.lineCap = 'round';
+    for (let k = 40 + Math.floor(R() * 25); k > 0; k--) {
+      const ra = R() * TAU, rd = Math.sqrt(R()) * h * .5, x = Math.cos(ra) * rd - h * .3, y = Math.sin(ra) * rd * .8;
+      const a = (R() - .5) * .7, L = h * (.35 + R() * .45), bend = (R() - .5) * .8;
+      g.strokeStyle = mP(R, ['#3d6b45', '#4f8a50', '#2e5a3c', '#5f8f4e', '#6f9a58']); g.lineWidth = 2 + R() * 1.6;
+      g.beginPath(); g.moveTo(x, y); g.quadraticCurveTo(x + Math.cos(a) * L * .55, y + Math.sin(a) * L * .55, x + Math.cos(a + bend) * L, y + Math.sin(a + bend) * L); g.stroke();
+    }
+  }, s),
+  kelp: s => fSpr(260, 380, (g, R, h) => {
+    g.lineCap = 'round'; let x = -h * .7, y = 0, a = (R() - .5) * .4; const pts = [];
+    for (let k = 0; k < 16; k++) { a += (R() - .5) * .45 - a * .15; x += Math.cos(a) * h * .085; y += Math.sin(a) * h * .085; pts.push(x, y); }
+    g.strokeStyle = '#4a4a22'; g.lineWidth = 3; g.beginPath(); g.moveTo(-h * .7, 0); for (let k = 0; k < pts.length; k += 2) g.lineTo(pts[k], pts[k + 1]); g.stroke();
+    for (let k = 2; k < pts.length; k += 2) {   // blades alternating sides, with gas bladders
+      const px = pts[k], py = pts[k + 1], sd = (k / 2) % 2 ? 1 : -1, ta = Math.atan2(py - pts[k - 1], px - pts[k - 2]) + sd * 1.1;
+      g.fillStyle = mP(R, ['#6a6528', '#57561f', '#7a7232']); g.beginPath(); g.ellipse(px + Math.cos(ta) * 12, py + Math.sin(ta) * 12, 15, 5, ta, 0, TAU); g.fill();
+      g.fillStyle = '#8a8238'; g.beginPath(); g.arc(px, py, 2.6, 0, TAU); g.fill();
+    }
+  }, s),
+  brain: s => fSpr(150, 150, (g, R, h) => {   // brain coral: a dome of meandering parallel valleys
+    const r = h * .8; blobPath(g, R, r, 12, .12);
+    const gr = g.createRadialGradient(-r * .3, -r * .3, r * .1, 0, 0, r); gr.addColorStop(0, mP(R, ['#8a7a58', '#7a7088', '#8e7a54'])); gr.addColorStop(1, '#221c16');
+    g.fillStyle = gr; g.fill(); g.save(); g.clip();
+    g.rotate(R() * TAU); g.lineCap = 'round';
+    const f1 = .07 + R() * .04, f2 = .025 + R() * .02, p1 = R() * 6, p2 = R() * 6, sp = 7.5;
+    for (let k = -14; k <= 14; k++) for (let pass = 0; pass < 2; pass++) {
+      g.beginPath();
+      for (let x = -r; x <= r; x += 3) {
+        const y = k * sp + Math.sin(x * f1 + k * .9 + p1) * 4.5 + Math.sin(x * f2 + k * 1.7 + p2) * 7 + pass * 1.6;
+        x === -r ? g.moveTo(x, y) : g.lineTo(x, y);
+      }
+      g.strokeStyle = pass ? 'rgba(18,12,8,.7)' : 'rgba(220,200,160,.22)'; g.lineWidth = pass ? 2 : 2.6; g.stroke();
+    }
+    g.restore();
+  }, s),
+  branch: s => fSpr(150, 140, (g, R, h) => {
+    const col = mP(R, ['#9a5a86', '#b07a4a', '#7a5a9a', '#a85a5a']); g.strokeStyle = col; g.fillStyle = col; g.lineCap = 'round';
+    const br = (x, y, a, l, d) => { const x2 = x + Math.cos(a) * l, y2 = y + Math.sin(a) * l; g.lineWidth = 1 + d * 1.6; g.beginPath(); g.moveTo(x, y); g.lineTo(x2, y2); g.stroke();
+      if (!d) { g.beginPath(); g.arc(x2, y2, 2.6, 0, TAU); g.fill(); return; } for (let k = 0; k < 2; k++) br(x2, y2, a + (k ? 1 : -1) * (.35 + R() * .4), l * (.6 + R() * .2), d - 1); };
+    for (let k = 5 + Math.floor(R() * 3); k > 0; k--) br(0, 0, R() * TAU, h * .3, 3);
+  }, s),
+  sponge: s => fSpr(120, 90, (g, R, h) => {   // a cluster of tube sponges: a few short chimneys, each with a dark osculum
+    const col = mP(R, ['#6a4a2a', '#5a3a50', '#6a5a30', '#4a3a5a']);
+    for (let k = 2 + Math.floor(R() * 4); k > 0; k--) {
+      const a = R() * TAU, d = R() * h * .35, x = Math.cos(a) * d, y = Math.sin(a) * d, r = h * (.2 + R() * .14);
+      const gr = g.createRadialGradient(x - r * .3, y - r * .3, 0, x, y, r); gr.addColorStop(0, col); gr.addColorStop(1, '#140c0a');
+      g.fillStyle = gr; g.beginPath(); g.arc(x, y, r, 0, TAU); g.fill();
+      g.fillStyle = 'rgba(0,0,0,.3)'; for (let q = 0; q < 10; q++) { const qa = R() * TAU, qd = r * (.55 + R() * .35); g.beginPath(); g.arc(x + Math.cos(qa) * qd, y + Math.sin(qa) * qd, 1, 0, TAU); g.fill(); }
+      g.fillStyle = '#0a0606'; g.beginPath(); g.arc(x, y, r * .42, 0, TAU); g.fill();
+    }
+  }, s),
+  fan: s => fSpr(160, 160, (g, R, h) => {
+    g.rotate(R() * TAU); g.strokeStyle = mP(R, ['#9a3a5a', '#a85a3a', '#7a3a8a']); g.lineCap = 'round';
+    const n = 14, rr = [h * .4, h * .6, h * .8];
+    g.lineWidth = 1.6; for (let k = 0; k <= n; k++) { const a = PI * (1.1 + .8 * k / n); g.beginPath(); g.moveTo(0, h * .55); g.lineTo(Math.cos(a) * h * .85, h * .55 + Math.sin(a) * h * .85); g.stroke(); }
+    g.lineWidth = 1; for (const r of rr) { g.beginPath(); g.arc(0, h * .55, r, PI * 1.1, PI * 1.9); g.stroke(); }
+  }, s),
+  basalt: s => fSpr(220, 280, (g, R, h) => {
+    blobPath(g, R, h * .82, 9, .4); const gr = g.createRadialGradient(0, 0, h * .1, 0, 0, h * .9); gr.addColorStop(0, '#2a2628'); gr.addColorStop(1, '#0c0a0c');
+    g.fillStyle = gr; g.fill(); g.save(); g.clip();
+    for (let k = 0; k < 4; k++) { g.beginPath(); let x = (R() - .5) * h, y = (R() - .5) * h; g.moveTo(x, y);
+      for (let q = 0; q < 6; q++) { x += (R() - .5) * h * .45; y += (R() - .5) * h * .45; g.lineTo(x, y); }
+      g.strokeStyle = 'rgba(255,120,40,.32)'; g.lineWidth = 3; g.stroke(); g.strokeStyle = 'rgba(0,0,0,.7)'; g.lineWidth = 1.2; g.stroke(); }
+    g.restore();
+  }, s),
+  vent: s => fSpr(130, 120, (g, R, h) => {   // a chimney seen from above: stacked mineral rims around a dark throat
+    for (let k = 0; k < 3; k++) {
+      blobPath(g, R, h * (.8 - k * .17), 10, .28);
+      const gr = g.createRadialGradient(-h * .15, -h * .15, 0, 0, 0, h * (.8 - k * .17));
+      gr.addColorStop(0, ['#4a3a36', '#5a463c', '#6a5240'][k]); gr.addColorStop(1, ['#141012', '#1e1614', '#281c16'][k]);
+      g.fillStyle = gr; g.fill(); g.strokeStyle = 'rgba(0,0,0,.45)'; g.lineWidth = 1.2; g.stroke();
+    }
+    g.fillStyle = 'rgba(255,140,60,.55)'; g.beginPath(); g.arc(0, 0, h * .2, 0, TAU); g.fill();   // hot lip
+    g.fillStyle = '#080404'; g.beginPath(); g.arc(0, 0, h * .13, 0, TAU); g.fill();               // throat
+  }, s),
+  worms: s => fSpr(110, 90, (g, R, h) => {
+    for (let k = 12 + Math.floor(R() * 12); k > 0; k--) {
+      const a = R() * TAU, d = Math.sqrt(R()) * h * .7, x = Math.cos(a) * d, y = Math.sin(a) * d, r = 3 + R() * 3;
+      g.fillStyle = '#d8d0c4'; g.beginPath(); g.arc(x, y, r, 0, TAU); g.fill();
+      if (R() < .7) { g.fillStyle = '#c0283a'; g.beginPath(); g.arc(x, y, r * .7, 0, TAU); g.fill();
+        g.strokeStyle = 'rgba(255,90,90,.8)'; g.lineWidth = .8; g.beginPath(); for (let q = 0; q < 8; q++) { const qa = q / 8 * TAU; g.moveTo(x, y); g.lineTo(x + Math.cos(qa) * r * 1.4, y + Math.sin(qa) * r * 1.4); } g.stroke(); }
+    }
+  }, s),
+  trace: s => fSpr(200, 300, (g, R, h) => {   // a slow animal's trail through the silt: a wandering furrow with raised rims
+    let x = -h * .75, y = (R() - .5) * h * .6, a = (R() - .5) * .6; const pts = [x, y];
+    for (let k = 0; k < 70; k++) { a += (R() - .5) * .5 + Math.sin(k * .25) * .12; x += Math.cos(a) * 4; y += Math.sin(a) * 4; pts.push(x, y); }
+    g.lineCap = g.lineJoin = 'round';
+    for (const [w, col] of [[7, 'rgba(110,125,140,.28)'], [3, 'rgba(0,2,6,.6)']]) {
+      g.strokeStyle = col; g.lineWidth = w; g.beginPath(); g.moveTo(pts[0], pts[1]);
+      for (let k = 2; k < pts.length; k += 2) g.lineTo(pts[k], pts[k + 1]); g.stroke();
+    }
+    g.fillStyle = 'rgba(120,135,150,.5)'; for (let k = 8; k < pts.length; k += 14) { g.beginPath(); g.arc(pts[k] + (R() - .5) * 8, pts[k + 1] + (R() - .5) * 8, 1.4, 0, TAU); g.fill(); }   // castings
+    softMask(g, h);
+  }, s),
+  glass: s => fSpr(120, 110, (g, R, h) => {   // a glass sponge vase from above: an irregular lattice rim, pale and faint
+    const n = 9 + Math.floor(R() * 5), rr = []; for (let k = 0; k < n; k++) rr.push(h * (.55 + R() * .2));
+    const P2 = (k, f) => { const a = k / n * TAU; return [Math.cos(a) * rr[k % n] * f, Math.sin(a) * rr[k % n] * f]; };
+    g.fillStyle = 'rgba(190,220,230,.1)'; g.beginPath(); for (let k = 0; k <= n; k++) { const [x, y] = P2(k, 1); k ? g.lineTo(x, y) : g.moveTo(x, y); } g.fill();
+    g.strokeStyle = 'rgba(190,220,230,.45)'; g.lineWidth = 1;
+    for (const f of [1, .78, .56]) { g.beginPath(); for (let k = 0; k <= n; k++) { const [x, y] = P2(k, f); k ? g.lineTo(x, y) : g.moveTo(x, y); } g.stroke(); }
+    g.beginPath(); for (let k = 0; k < n; k++) { const [x1, y1] = P2(k, .56), [x2, y2] = P2(k + 1, 1); g.moveTo(x1, y1); g.lineTo(x2, y2); const [x3, y3] = P2(k + 1, .56), [x4, y4] = P2(k, 1); g.moveTo(x3, y3); g.lineTo(x4, y4); } g.stroke();
+    g.fillStyle = 'rgba(0,4,10,.7)'; g.beginPath(); for (let k = 0; k <= n; k++) { const [x, y] = P2(k, .5); k ? g.lineTo(x, y) : g.moveTo(x, y); } g.fill();
+  }, s),
+  cuke: s => fSpr(110, 110, (g, R, h) => {   // a sea cucumber: a warty, sausage-shaped grazer of the silt
+    g.rotate(R() * TAU); const L = h * (.6 + R() * .2), Wd = h * .2, bend = (R() - .5) * .5;
+    g.beginPath(); g.moveTo(-L, 0); g.quadraticCurveTo(0, -Wd * 2 + bend * h, L, 0); g.quadraticCurveTo(0, Wd * 2 + bend * h, -L, 0);
+    const gr = g.createLinearGradient(0, -Wd, 0, Wd); gr.addColorStop(0, mP(R, ['#5a3a2e', '#4a3a40', '#5e4a36'])); gr.addColorStop(1, '#120a08');
+    g.fillStyle = gr; g.fill();
+    g.fillStyle = 'rgba(180,140,110,.45)'; for (let k = 0; k < 26; k++) { const t = R() * 2 - 1; g.beginPath(); g.arc(t * L * .85, bend * h * .5 * (1 - t * t) + (R() - .5) * Wd * 1.4, 1.2 + R() * 1.6, 0, TAU); g.fill(); }   // papillae
+    g.strokeStyle = 'rgba(230,200,170,.5)'; g.lineWidth = 1; for (let k = 0; k < 6; k++) { const a = k / 6 * TAU; g.beginPath(); g.moveTo(L, 0); g.lineTo(L + Math.cos(a) * 5, Math.sin(a) * 5); g.stroke(); }   // feeding tentacles
+  }, s),
+  brittle: s => fSpr(130, 90, (g, R, h) => {   // a brittle star: small disc, five long whip arms
+    const rot = R() * TAU; g.lineCap = 'round'; const col = mP(R, ['#8a6a5a', '#7a5a6a', '#8a7a62']), curl = (R() < .5 ? 1 : -1) * (.12 + R() * .1);
+    for (let k = 0; k < 5; k++) {   // tapering, banded arms that curl one way, like a resting brittle star's
+      let a = rot + k / 5 * TAU, x = Math.cos(a) * h * .12, y = Math.sin(a) * h * .12;
+      for (let q = 0; q < 12; q++) {
+        a += curl + Math.sin(q * .7 + k * 2) * .12; const nx = x + Math.cos(a) * h * .065, ny = y + Math.sin(a) * h * .065;
+        g.strokeStyle = q % 2 ? col : 'rgba(200,170,150,.8)'; g.lineWidth = 3.6 * (1 - q / 13) + .6;
+        g.beginPath(); g.moveTo(x, y); g.lineTo(nx, ny); g.stroke(); x = nx; y = ny;
+      }
+    }
+    g.fillStyle = col; g.beginPath();   // pentagonal disc
+    for (let k = 0; k <= 5; k++) { const a = rot + (k + .5) / 5 * TAU, rr = h * .18; k ? g.lineTo(Math.cos(a) * rr, Math.sin(a) * rr) : g.moveTo(Math.cos(a) * rr, Math.sin(a) * rr); }
+    g.fill(); g.fillStyle = 'rgba(220,190,170,.35)';
+    for (let k = 0; k < 5; k++) { const a = rot + k / 5 * TAU; g.beginPath(); g.ellipse(Math.cos(a) * h * .09, Math.sin(a) * h * .09, h * .05, h * .025, a, 0, TAU); g.fill(); }
+  }, s),
+};
+const FLOOR_VARIANTS = 3, floorSpr = {}, floorCells = new Map();
+let floorGenBudget = 0, floorVis = 1, floorBiome = -1, floorBiomeT = 0, biomeSeen = new Set(), whale = null, whaleCd = 25000;
+let floorGlowList = [], floorErr = 0, floorErrMsg = '';   // a floor that throws is skipped in play; the harness fails on it
+const glowSpr = {};
+function glowSprite(rgb) {
+  if (glowSpr[rgb]) return glowSpr[rgb];
+  const c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d');
+  const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32); gr.addColorStop(0, `rgba(${rgb},1)`); gr.addColorStop(.35, `rgba(${rgb},.45)`); gr.addColorStop(1, `rgba(${rgb},0)`);
+  g.fillStyle = gr; g.fillRect(0, 0, 64, 64); return (glowSpr[rgb] = c);
+}
+function getFloorSpr(t, k) {
+  const arr = floorSpr[t] || (floorSpr[t] = []);
+  if (!arr[k]) { if (floorGenBudget <= 0) return null; floorGenBudget--; arr[k] = FLOOR_PAINT[t](9173 + k * 7919 + t.length * 131); }
+  return arr[k];
+}
+function floorCell(i, j) {   // the features in one world cell: deterministic from (i, j)
+  const key = i * 100003 + j; let c = floorCells.get(key); if (c) return c;
+  c = [];
+  for (let s = 0; s < 5; s++) {
+    if (fHash(i, j, s * 9 + 1) > .78) continue;
+    const u = (i + fHash(i, j, s * 9 + 2)) * FLOOR_CELL, v = (j + fHash(i, j, s * 9 + 3)) * FLOOR_CELL, B = BIOMES[biomeAt(u, v)];
+    let w = fHash(i, j, s * 9 + 4) * B.wsum, t = B.feats[0][0];
+    for (const [ft, fw] of B.feats) { if (w < fw) { t = ft; break; } w -= fw; }
+    const lean = t === 'grass' || t === 'kelp';   // these lie down-current; everything else at any angle
+    c.push({ t, k: Math.floor(fHash(i, j, s * 9 + 5) * FLOOR_VARIANTS), u, v,
+             rot: lean ? CURRENT_ANG + (fHash(i, j, s * 9 + 6) - .5) * .5 : fHash(i, j, s * 9 + 6) * TAU,
+             sc: .75 + fHash(i, j, s * 9 + 7) * .55, ph: fHash(i, j, s * 9 + 8) * TAU });
+  }
+  if (floorCells.size > 900) floorCells.clear();
+  floorCells.set(key, c); return c;
+}
+function floorInit() { floorBiome = biomeAt(P.x, P.y); biomeSeen = new Set([floorBiome]); floorBiomeT = 0; whale = null; whaleCd = 25000; }
+function floorInfo() { return { biome: BIOMES[biomeAt(P.x, P.y)].name, vis: +floorVis.toFixed(2), cells: floorCells.size,
+  sprites: Object.values(floorSpr).reduce((s, a) => s + a.filter(Boolean).length, 0), glows: floorGlowList.length }; }
+let floorLastTs = 0;
+function floorFade() {   // 1 = floor fully visible; fades to 0 as COLOSSUS / TITAN pull the lens far back
+  const sfz = cl(Math.min(CW, CH) / 800, .55, 1.15);
+  // zm/sfz sits at 1.6 for most of the game (the camera cap); only the TITAN balloon
+  // pulls it down, to about .2 at the largest body.
+  return (floorVis = cl((zm / sfz - .22) / .5, 0, 1));
+}
+function drawFloor(ts) {
+  const fdt = floorLastTs ? cl(ts - floorLastTs, 0, 50) : 16; floorLastTs = ts;
+  floorGlowList.length = 0;
+  if (floorVis <= .01) return;
+  const HZ = .68;                                        // depth haze (the floor recedes into the water), folded into alpha
+  // water tint: blend the regions around the camera so crossings are gradual
+  let tr = 0, tg = 0, tb = 0;
+  for (let k = 0; k < 5; k++) { const ox = k === 1 ? 1300 : k === 2 ? -1300 : 0, oy = k === 3 ? 1300 : k === 4 ? -1300 : 0, t = BIOMES[biomeAt(P.x + ox, P.y + oy)].tint; tr += t[0]; tg += t[1]; tb += t[2]; }
+  cx.globalAlpha = floorVis; cx.fillStyle = `rgb(${tr / 5 | 0},${tg / 5 | 0},${tb / 5 | 0})`; cx.fillRect(0, 0, W, H);
+  // features
+  const S = zm * FLOOR_D, hw = W / 2 / S, hh = H / 2 / S, cxs = W / 2, cys = H / 2;
+  const i0 = Math.floor((P.x - hw) / FLOOR_CELL) - 1, i1 = Math.floor((P.x + hw) / FLOOR_CELL) + 1;
+  const j0 = Math.floor((P.y - hh) / FLOOR_CELL) - 1, j1 = Math.floor((P.y + hh) / FLOOR_CELL) + 1;
+  floorGenBudget = 3;                                    // at most 3 new sprites painted per frame
+  const sparse = (i1 - i0) * (j1 - j0) > 90;             // zoomed out: one feature per cell
+  for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
+    const cell = floorCell(i, j);
+    for (let q = 0; q < cell.length; q++) {
+      if (sparse && q) break;
+      const f = cell[q];
+      if (f.t === 'glowdots') { floorGlowList.push(f); continue; }
+      const spr = getFloorSpr(f.t, f.k); if (!spr) continue;
+      const sx = cxs + (f.u - P.x) * S, sy = cys + (f.v - P.y) * S, size = spr.u * f.sc * S;
+      if (sx < -size || sx > W + size || sy < -size || sy > H + size) continue;
+      const sway = (f.t === 'grass' || f.t === 'kelp') ? Math.sin(ts * .0011 + f.ph) * .07 : 0;
+      const sc = size / spr.px, c = Math.cos(f.rot + sway) * sc, s = Math.sin(f.rot + sway) * sc;
+      cx.setTransform(c, s, -s, c, sx, sy);
+      cx.globalAlpha = floorVis * .78 * HZ;
+      cx.drawImage(spr.c, -spr.px / 2, -spr.px / 2);
+      if (f.t === 'vent') floorGlowList.push(f);
+    }
+  }
+  cx.setTransform(1, 0, 0, 1, 0, 0);
+  // a whale's shadow, far below, now and then
+  if (!whale) {
+    whaleCd -= fdt;
+    if (whaleCd <= 0 && !introActive) {   // enter just off-screen, cross the view (offset from centre), leave
+      const a = Math.random() * TAU, d0 = Math.hypot(hw, hh) + 700, lat = (Math.random() - .5) * Math.min(hw, hh);
+      whale = { u: P.x - Math.cos(a) * d0 - Math.sin(a) * lat, v: P.y - Math.sin(a) * d0 + Math.cos(a) * lat, a, t: 0,
+                life: 17000, spd: 2 * d0 / 17000 };
+    }
+  } else {
+    whale.t += fdt; whale.u += Math.cos(whale.a) * whale.spd * fdt; whale.v += Math.sin(whale.a) * whale.spd * fdt;
+    const sx = cxs + (whale.u - P.x) * S, sy = cys + (whale.v - P.y) * S, L = 1300 * S, wv = Math.sin(whale.t * .0012) * .05;
+    cx.setTransform(Math.cos(whale.a + wv), Math.sin(whale.a + wv), -Math.sin(whale.a + wv), Math.cos(whale.a + wv), sx, sy);
+    const wa = floorVis * .42 * HZ * Math.max(0, Math.min(1, whale.t / 2500, (whale.life - whale.t) / 2500));
+    const el = (x, y, rx, ry, r) => { cx.moveTo(x + rx * Math.cos(r), y + rx * Math.sin(r)); cx.ellipse(x, y, rx, ry, r, 0, TAU); };
+    cx.fillStyle = '#000308';
+    for (const k of [1.08, 1]) {   // two passes: a soft penumbra, then the core shadow
+      cx.globalAlpha = wa * .5; cx.beginPath();
+      el(0, 0, L * .5 * k, L * .11 * k, 0);                                  // body
+      el(L * .02, -L * .2, L * .2 * k, L * .045 * k, -.5 + wv * 3);         // long pectoral fins
+      el(L * .02, L * .2, L * .2 * k, L * .045 * k, .5 - wv * 3);
+      el(-L * .55, 0, L * .07 * k, L * .17 * k, 0);                          // flukes
+      cx.fill();
+    }
+    cx.setTransform(1, 0, 0, 1, 0, 0);
+    if (whale.t > whale.life) { whale = null; whaleCd = 70000 + Math.random() * 50000; }
+  }
+  cx.globalAlpha = 1;
+  // region title card, the first time you enter one
+  const here = biomeAt(P.x, P.y);
+  if (here !== floorBiome) { floorBiome = here; floorBiomeT = 0; }
+  else if (!biomeSeen.has(here) && (floorBiomeT += fdt) > 1500 && !introActive && floorVis > .5) {
+    biomeSeen.add(here); const B = BIOMES[here]; announce(B.name, B.col, B.sub, 3000);
+  }
+}
+function drawFloorGlow(ts) {   // after the night overlay, so lights burn brighter in the dark
+  if (floorVis <= .01 || !floorGlowList.length) return;
+  const S = zm * FLOOR_D, cxs = W / 2, cys = H / 2, ng = Math.min(1.8, nightGlow());
+  cx.globalCompositeOperation = 'lighter';
+  for (const f of floorGlowList) {
+    const sx = cxs + (f.u - P.x) * S, sy = cys + (f.v - P.y) * S;
+    if (f.t === 'vent') {
+      const r = 62 * f.sc * S * (1 + .1 * Math.sin(ts * .0045 + f.ph));
+      cx.globalAlpha = floorVis * .13 * Math.min(ng, 1.35); cx.drawImage(glowSprite('255,110,40'), sx - r, sy - r, 2 * r, 2 * r);
+      for (let p = 0; p < 2; p++) {                       // heat shimmer: faint warm plumes drifting down-current
+        const t = ((ts * .0002 + f.ph + p * .5) % 1), pr = (25 + t * 120) * f.sc * S;
+        cx.globalAlpha = floorVis * .07 * (1 - t) * Math.min(1, t * 6);
+        cx.drawImage(glowSprite('255,170,120'), sx - pr + t * 90 * S * Math.cos(CURRENT_ANG), sy - pr + t * 90 * S * Math.sin(CURRENT_ANG), 2 * pr, 2 * pr);
+      }
+    } else {                                              // bioluminescent patches on the abyssal floor
+      for (let p = 0; p < 6; p++) {
+        const a = f.ph + p * 1.7, d = (20 + (p * 37 % 60)) * S, x = sx + Math.cos(a) * d * 2, y = sy + Math.sin(a) * d;
+        const r = (10 + (p % 3) * 6) * S * (1 + .3 * Math.sin(ts * .002 + p + f.ph));
+        cx.globalAlpha = floorVis * (.18 + .12 * Math.sin(ts * .0017 + p * 2 + f.ph)) * ng;
+        cx.drawImage(glowSprite(p % 2 ? '80,200,255' : '90,255,190'), x - r, y - r, 2 * r, 2 * r);
+      }
+    }
+  }
+  cx.globalCompositeOperation = 'source-over'; cx.globalAlpha = 1;
+}
+
 function drawBg(ts) {
+  floorFade();
+  // The cosmos (nebula + stars) sits behind the floor; it only shows once the
+  // lens has pulled far enough back that the floor has faded (COLOSSUS / TITAN).
+  if (floorVis < .99) drawCosmos(ts);
+  try { drawFloor(ts); } catch (e) { floorErr++; floorErrMsg = floorErrMsg || String(e && e.message || e); cx.setTransform(1, 0, 0, 1, 0, 0); cx.globalAlpha = 1; }
+
+  // ── THE DEEP DARK: night sinks the water toward black. Only the backdrop is
+  //    darkened — everything alive is drawn after this and its glow is BOOSTED,
+  //    so night reads as neon-on-black, never as mud. ──
+  const L = worldLight();
+  if (L < .98) {
+    cx.fillStyle = `rgba(0,2,10,${((1 - L) * .62).toFixed(3)})`;
+    cx.fillRect(0, 0, W, H);
+  }
+  try { drawFloorGlow(ts); } catch (e) { floorErr++; floorErrMsg = floorErrMsg || String(e && e.message || e); cx.globalCompositeOperation = 'source-over'; cx.globalAlpha = 1; }
+}
+
+function drawCosmos(ts) {
   const tl=1024, ox=(-P.x*.02)%tl, oy=(-P.y*.02)%tl;
   cx.globalAlpha=.55;
   for (let nx=-1; nx<=Math.ceil(W/tl)+1; nx++)
@@ -4557,34 +4950,30 @@ function drawBg(ts) {
     cx.fillRect(sx,sy,s.s*.7,s.s*.7);
   }
   cx.globalAlpha=1;
-
-  // ── THE DEEP DARK: night sinks the water toward black. Only the backdrop is
-  //    darkened — everything alive is drawn after this and its glow is BOOSTED,
-  //    so night reads as neon-on-black, never as mud. ──
-  const L = worldLight();
-  if (L < .98) {
-    cx.fillStyle = `rgba(0,2,10,${((1 - L) * .62).toFixed(3)})`;
-    cx.fillRect(0, 0, W, H);
-  }
 }
 
 // ═══════════════════════════════════════════
 // DRAW GRID + LANDMARKS
 // ═══════════════════════════════════════════
 function drawGrid() {
+  // The graph-paper grid gives way to the seafloor: it only returns (faintly)
+  // once the floor has faded out at the largest scales.
+  const gk = 1 - floorVis;
+  if (gk > .02) {
   // Fine grid
   cx.lineWidth=.22;
   for (let i=-18;i<=18;i++) for (let j=-18;j<=18;j++) {
     const x=i*50,y=j*50; if(!onScr(x,y,55))continue;
     const dd=Math.hypot(x+25-P.x,y+25-P.y), f=Math.max(0,1-dd/360); if(f<.01)continue;
-    cx.strokeStyle=`rgba(14,26,44,${.03*f})`; cx.beginPath(); cx.rect(x,y,50,50); cx.stroke();
+    cx.strokeStyle=`rgba(14,26,44,${.03*f*gk})`; cx.beginPath(); cx.rect(x,y,50,50); cx.stroke();
   }   // (grid softened: caustics now carry the sense of motion — water, not graph paper)
   // Major grid
   cx.lineWidth=.45;
   for (let i=-9;i<=9;i++) for (let j=-9;j<=9;j++) {
     const x=i*200,y=j*200; if(!onScr(x,y,280))continue;
     const dd=Math.hypot(x+100-P.x,y+100-P.y), f=Math.max(0,1-dd/850);
-    cx.strokeStyle=`rgba(20,38,60,${.055*f+.007})`; cx.beginPath(); cx.rect(x,y,200,200); cx.stroke();
+    cx.strokeStyle=`rgba(20,38,60,${(.055*f+.007)*gk})`; cx.beginPath(); cx.rect(x,y,200,200); cx.stroke();
+  }
   }
   // Landmarks
   for (const lm of LANDMARKS) {

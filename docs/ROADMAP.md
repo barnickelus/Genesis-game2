@@ -110,6 +110,7 @@ efficient · fins · deepscan.
 | Detritus nutrient cycle (kills → blooms → migration) | 🟢 |
 | Genome + selection pressure (prey evolves against your hunting; visible sleekness) | 🟢 |
 | MORPHOGENESIS — procedurally grown creatures, genes shape anatomy (`genesis-procedural.html`, see `MORPHOGENESIS.md`) | 🟢 |
+| THE SEAFLOOR — a parallax backdrop with five regions, title cards, a passing whale; fades to the cosmos at TITAN (see `SEAFLOOR.md`) | 🟢 |
 | Utility prey AI, genome-modulated; signature species hooks kept | 🟢 |
 | Anomalies (radar-huntable, mass% + frenzy reward) | 🟢 |
 | Camouflage color-family masking + radar levels + weak-spot arcs | 🟢 |
