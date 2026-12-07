@@ -24,6 +24,8 @@ code += `
     spread:(function(){let mx=0;for(const c of cells)mx=Math.max(mx,Math.hypot(c.x-P.x,c.y-P.y));return mx|0;})() }),
   morph:()=>({ proc:PROC, err:morphErr, msg:morphErrMsg, grown:orgs.filter(o=>o.morph).length,
     kinds:[...new Set(orgs.filter(o=>o.morph).map(o=>o.morph.kind))].sort().join(',') }),
+  floor:()=>({ err:floorErr, msg:floorErrMsg, cells:floorCells.size, seen:[...biomeSeen].map(i=>BIOMES[i].name.replace('THE ','')).join(', ')||'-',
+    sprites:Object.values(floorSpr).reduce((s,a)=>s+a.filter(Boolean).length,0) }),
   state:()=>({ mass:+P.mass.toFixed(0), stg:P.stg, stage:STAGES[P.stg].name,
     orgs:orgs.length, parts:parts.length,
     titanPhase:(typeof titanPhase!=='undefined'?titanPhase:-1),
@@ -187,6 +189,13 @@ if (errors.length === 0) {
 } else {
   console.log(errors.length, 'runtime error(s):');
   for (const e of errors) console.log(`  frame ${e.frame}: ${e.msg}   ${e.stack || ''}`);
+}
+{
+  const f = h.floor();
+  console.log(f.err === 0
+    ? `SEAFLOOR: ${f.sprites} floor sprites painted, ${f.cells} cells placed, regions visited: ${f.seen}, 0 draw errors.`
+    : `SEAFLOOR: ${f.err} draw error(s) — first: ${f.msg}`);
+  if (f.err || !f.sprites) process.exitCode = 1;
 }
 if (process.env.GENESIS_PROC) {
   const m = h.morph();
